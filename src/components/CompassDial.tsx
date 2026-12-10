@@ -1,124 +1,180 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { getCardinalDirection, normalizeDegrees, shortestAngleDelta } from '../utils/geo'
 
 interface CompassDialProps {
-  heading: number
+  rawHeadingRef: MutableRefObject<number | null>
+  hasSensor: boolean
   targetBearing: number | null
-  isAligned: boolean
   isSpinning: boolean
   spinNonce: number
+  onAlignmentChange?: (aligned: boolean) => void
 }
 
 const SPIN_DURATION_MS = 2000
+const SMOOTHING_FACTOR = 0.18
+const READOUT_THROTTLE_MS = 120
 const TICKS = Array.from({ length: 72 }, (_, i) => i * 5)
 
 export function CompassDial({
-  heading,
+  rawHeadingRef,
+  hasSensor,
   targetBearing,
-  isAligned,
   isSpinning,
   spinNonce,
+  onAlignmentChange,
 }: CompassDialProps) {
-  const dialGroupRef = useRef<SVGGElement | null>(null)
+  const dialRef = useRef<SVGGElement | null>(null)
+  const arrowRef = useRef<SVGGElement | null>(null)
   const cardinalRefs = useRef<(SVGTextElement | null)[]>([])
-  const needleGroupRef = useRef<SVGGElement | null>(null)
 
-  const headingRef = useRef(heading)
-  const targetBearingRef = useRef(targetBearing)
+  const [isAligned, setIsAligned] = useState(false)
+  const [readout, setReadout] = useState<{ deg: string; cardinal: string }>({
+    deg: '--°',
+    cardinal: 'LOCK',
+  })
 
-  useEffect(() => {
-    headingRef.current = heading
-    targetBearingRef.current = targetBearing
-  }, [heading, targetBearing])
+  const targetBearingRef = useRef<number | null>(targetBearing)
+  const hasSensorRef = useRef(hasSensor)
+  const isSpinningRef = useRef(isSpinning)
+  const onAlignmentChangeRef = useRef(onAlignmentChange)
 
-  const dialAngleRef = useRef(-heading)
-  const needleAngleRef = useRef(targetBearing !== null ? targetBearing - heading : 0)
+  const smoothHeadingRef = useRef(0)
+  const headingInitializedRef = useRef(false)
+  const prevTargetBearingRef = useRef<number | null>(targetBearing)
+  const arrowTransitionOffsetRef = useRef(0)
 
   const spinStateRef = useRef<{
     active: boolean
     startTime: number
-    startAngle: number
-    totalTravel: number
-    initialTargetRel: number
+    startOffset: number
   }>({
     active: false,
     startTime: 0,
-    startAngle: 0,
-    totalTravel: 0,
-    initialTargetRel: 0,
+    startOffset: 0,
   })
 
   useEffect(() => {
+    hasSensorRef.current = hasSensor
+    isSpinningRef.current = isSpinning
+    onAlignmentChangeRef.current = onAlignmentChange
+
+    if (
+      targetBearing !== null &&
+      prevTargetBearingRef.current !== null &&
+      targetBearing !== prevTargetBearingRef.current &&
+      !spinStateRef.current.active
+    ) {
+      arrowTransitionOffsetRef.current += shortestAngleDelta(
+        targetBearing,
+        prevTargetBearingRef.current,
+      )
+    }
+
+    prevTargetBearingRef.current = targetBearing
+    targetBearingRef.current = targetBearing
+  }, [targetBearing, hasSensor, isSpinning, onAlignmentChange])
+
+  useEffect(() => {
     if (spinNonce === 0) return
-    const currentDisplay = needleAngleRef.current
-    const currentTarget = targetBearingRef.current
-    const rel = currentTarget !== null ? currentTarget - headingRef.current : 0
-    const clockwiseDelta = (((rel - currentDisplay) % 360) + 360) % 360
+    const extraTurns = 1440
     spinStateRef.current = {
       active: true,
       startTime: performance.now(),
-      startAngle: currentDisplay,
-      totalTravel: 1440 + clockwiseDelta,
-      initialTargetRel: rel,
+      startOffset: arrowTransitionOffsetRef.current - extraTurns,
     }
   }, [spinNonce])
 
   useEffect(() => {
     let rafId = 0
+    let lastReadoutTime = 0
+    let lastDeg = ''
+    let lastCardinal = ''
+    let alignedState = false
+    let lastVibrateTime = 0
 
     const tick = (now: number) => {
-      const currentHeading = headingRef.current
-      const dialTarget = -currentHeading
-      dialAngleRef.current += shortestAngleDelta(dialAngleRef.current, dialTarget) * 0.2
-
-      if (dialGroupRef.current) {
-        dialGroupRef.current.setAttribute(
-          'transform',
-          `rotate(${dialAngleRef.current.toFixed(2)} 160 160)`,
-        )
+      const raw = rawHeadingRef.current
+      if (raw !== null) {
+        if (!headingInitializedRef.current) {
+          smoothHeadingRef.current = raw
+          headingInitializedRef.current = true
+        } else {
+          const delta = ((((raw - smoothHeadingRef.current) % 360) + 540) % 360) - 180
+          smoothHeadingRef.current += delta * SMOOTHING_FACTOR
+        }
       }
 
-      const counterAngle = (-dialAngleRef.current).toFixed(2)
-      const cardinalCoords: [number, number][] = [
-        [160, 44],
-        [276, 160],
-        [160, 276],
-        [44, 160],
-      ]
+      const smoothHeading = smoothHeadingRef.current
+
+      if (dialRef.current) {
+        dialRef.current.style.transform = `rotate(${(-smoothHeading).toFixed(2)}deg)`
+      }
+
+      const uprightAngle = `${smoothHeading.toFixed(2)}deg`
       for (let i = 0; i < 4; i++) {
         const el = cardinalRefs.current[i]
         if (el) {
-          const [cx, cy] = cardinalCoords[i]
-          el.setAttribute('transform', `rotate(${counterAngle} ${cx} ${cy})`)
+          el.style.transform = `rotate(${uprightAngle})`
         }
       }
 
       const currentTarget = targetBearingRef.current
-      const liveTargetRel = currentTarget !== null ? currentTarget - currentHeading : 0
-
-      if (spinStateRef.current.active) {
-        const elapsed = now - spinStateRef.current.startTime
-        const progress = Math.min(1, elapsed / SPIN_DURATION_MS)
-        const eased = 1 - Math.pow(1 - progress, 3)
-        const drift = shortestAngleDelta(spinStateRef.current.initialTargetRel, liveTargetRel)
-        needleAngleRef.current =
-          spinStateRef.current.startAngle +
-          spinStateRef.current.totalTravel * eased +
-          drift * eased
-
-        if (progress >= 1) {
-          spinStateRef.current.active = false
+      if (arrowRef.current && currentTarget !== null) {
+        let offset = 0
+        if (spinStateRef.current.active) {
+          const elapsed = now - spinStateRef.current.startTime
+          const progress = Math.min(1, elapsed / SPIN_DURATION_MS)
+          const eased = 1 - Math.pow(1 - progress, 3)
+          offset = spinStateRef.current.startOffset * (1 - eased)
+          if (progress >= 1) {
+            spinStateRef.current.active = false
+            arrowTransitionOffsetRef.current = 0
+          }
+        } else if (Math.abs(arrowTransitionOffsetRef.current) > 0.05) {
+          arrowTransitionOffsetRef.current *= 1 - SMOOTHING_FACTOR
+          offset = arrowTransitionOffsetRef.current
+        } else {
+          arrowTransitionOffsetRef.current = 0
         }
-      } else {
-        needleAngleRef.current +=
-          shortestAngleDelta(needleAngleRef.current, liveTargetRel) * 0.22
+
+        const arrowAngle = currentTarget - smoothHeading + offset
+        arrowRef.current.style.transform = `rotate(${arrowAngle.toFixed(2)}deg)`
       }
 
-      if (needleGroupRef.current) {
-        needleGroupRef.current.setAttribute(
-          'transform',
-          `rotate(${needleAngleRef.current.toFixed(2)} 160 160)`,
-        )
+      const nextAligned =
+        hasSensorRef.current &&
+        currentTarget !== null &&
+        !isSpinningRef.current &&
+        Math.abs(((((currentTarget - smoothHeading) % 360) + 540) % 360) - 180) <= 5
+
+      if (nextAligned && !alignedState) {
+        if (now - lastVibrateTime >= 800 && 'vibrate' in navigator) {
+          navigator.vibrate(35)
+          lastVibrateTime = now
+        }
+      }
+
+      if (nextAligned !== alignedState) {
+        alignedState = nextAligned
+        setIsAligned(nextAligned)
+        onAlignmentChangeRef.current?.(nextAligned)
+      }
+
+      if (now - lastReadoutTime >= READOUT_THROTTLE_MS) {
+        lastReadoutTime = now
+        const displayAngle = hasSensorRef.current
+          ? normalizeDegrees(smoothHeading)
+          : currentTarget
+        const nextDeg =
+          displayAngle !== null ? `${Math.round(displayAngle) % 360}°` : '--°'
+        const nextCardinal =
+          displayAngle !== null ? getCardinalDirection(displayAngle) : 'LOCK'
+
+        if (nextDeg !== lastDeg || nextCardinal !== lastCardinal) {
+          lastDeg = nextDeg
+          lastCardinal = nextCardinal
+          setReadout({ deg: nextDeg, cardinal: nextCardinal })
+        }
       }
 
       rafId = window.requestAnimationFrame(tick)
@@ -126,20 +182,13 @@ export function CompassDial({
 
     rafId = window.requestAnimationFrame(tick)
     return () => window.cancelAnimationFrame(rafId)
-  }, [])
-
-  const displayDegrees =
-    targetBearing !== null ? `${Math.round(normalizeDegrees(targetBearing))}°` : '--°'
-  const displayCardinal =
-    targetBearing !== null ? getCardinalDirection(targetBearing) : 'LOCK'
+  }, [rawHeadingRef])
 
   return (
     <div className="relative flex items-center justify-center select-none">
       <div
-        className={`pointer-events-none absolute inset-4 rounded-full transition-all duration-300 ${
-          isAligned
-            ? 'bg-[#FF9D00]/20 blur-2xl scale-105'
-            : 'bg-[#FF9D00]/8 blur-2xl scale-100'
+        className={`pointer-events-none absolute inset-4 rounded-full ${
+          isAligned ? 'bg-[#FF9D00]/22 blur-2xl scale-105' : 'bg-[#FF9D00]/8 blur-2xl scale-100'
         }`}
       />
 
@@ -174,9 +223,8 @@ export function CompassDial({
           r="150"
           fill="url(#dialSurface)"
           stroke="#FF9D00"
-          strokeOpacity={isAligned ? 0.5 : 0.2}
+          strokeOpacity={isAligned ? 0.55 : 0.2}
           strokeWidth="1.5"
-          className="transition-all duration-300"
         />
 
         <circle
@@ -203,10 +251,16 @@ export function CompassDial({
           points="160,5 155,14 165,14"
           fill="#FF9D00"
           fillOpacity={isAligned ? 1 : 0.45}
-          className="transition-opacity duration-200"
         />
 
-        <g ref={dialGroupRef}>
+        <g
+          ref={dialRef}
+          style={{
+            transformBox: 'view-box',
+            transformOrigin: '160px 160px',
+            willChange: 'transform',
+          }}
+        >
           {TICKS.map((deg) => {
             const isCardinal = deg % 90 === 0
             const isMajor = deg % 30 === 0
@@ -240,6 +294,7 @@ export function CompassDial({
             fontSize="16"
             fontWeight="700"
             letterSpacing="0.08em"
+            style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
           >
             N
           </text>
@@ -255,6 +310,7 @@ export function CompassDial({
             fillOpacity="0.72"
             fontSize="14"
             fontWeight="600"
+            style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
           >
             E
           </text>
@@ -270,6 +326,7 @@ export function CompassDial({
             fillOpacity="0.72"
             fontSize="14"
             fontWeight="600"
+            style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
           >
             S
           </text>
@@ -285,13 +342,22 @@ export function CompassDial({
             fillOpacity="0.72"
             fontSize="14"
             fontWeight="600"
+            style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
           >
             W
           </text>
         </g>
 
         {targetBearing !== null && (
-          <g ref={needleGroupRef} filter="url(#needleGlow)">
+          <g
+            ref={arrowRef}
+            filter="url(#needleGlow)"
+            style={{
+              transformBox: 'view-box',
+              transformOrigin: '160px 160px',
+              willChange: 'transform',
+            }}
+          >
             <path
               d="M160 22 L175 68 L166 63 L166 104 L154 104 L154 63 L145 68 Z"
               fill="url(#amberNeedle)"
@@ -310,9 +376,8 @@ export function CompassDial({
           r="56"
           fill="#0A0A0C"
           stroke="#FF9D00"
-          strokeOpacity={isAligned ? 0.75 : 0.28}
+          strokeOpacity={isAligned ? 0.78 : 0.28}
           strokeWidth={isAligned ? 2 : 1.2}
-          className="transition-all duration-300"
         />
 
         <text
@@ -326,7 +391,7 @@ export function CompassDial({
           className="tabular-nums"
           style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}
         >
-          {isSpinning ? '•••' : displayDegrees}
+          {isSpinning ? '•••' : readout.deg}
         </text>
         <text
           x="160"
@@ -338,7 +403,7 @@ export function CompassDial({
           fontWeight="700"
           letterSpacing="0.2em"
         >
-          {isSpinning ? 'SPIN' : displayCardinal}
+          {isSpinning ? 'SPIN' : readout.cardinal}
         </text>
       </svg>
     </div>

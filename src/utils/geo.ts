@@ -108,6 +108,6 @@ export function formatWalkEstimate(meters: number): {
   return { minutes, tagline: 'Might want a ride' }
 }
 
-export function buildGoogleMapsUrl(lat: number, lon: number): string {
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lon}`)}`
+export function buildGoogleMapsUrl(name: string, lat: number, lng: number): string {
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name)}+${lat},${lng}`
 }

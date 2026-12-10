@@ -6,7 +6,7 @@ import { useCompassHeading } from './hooks/useCompassHeading'
 import { useGeolocation } from './hooks/useGeolocation'
 import { useVenues } from './hooks/useVenues'
 import type { VenueCategory } from './types/venue'
-import { formatMetricDistance, shortestAngleDelta } from './utils/geo'
+import { formatMetricDistance } from './utils/geo'
 
 const SPIN_DURATION_MS = 2000
 
@@ -15,44 +15,22 @@ export default function App() {
   const [selectedVenueId, setSelectedVenueId] = useState<string | null>(null)
   const [isSpinning, setIsSpinning] = useState(false)
   const [spinNonce, setSpinNonce] = useState(0)
+  const [isAligned, setIsAligned] = useState(false)
 
   const spinTimeoutRef = useRef<number | null>(null)
-  const wasAlignedRef = useRef(false)
-  const lastVibrateRef = useRef(0)
 
   const geo = useGeolocation()
   const compass = useCompassHeading()
-  const venues = useVenues(geo.coords)
-
-  const activeList = useMemo(
-    () => (category === 'bars' ? venues.bars : venues.stores),
-    [category, venues.bars, venues.stores],
-  )
+  const { venues, isLoading, error: fetchError, refresh } = useVenues(geo.coords, category)
 
   const targetIndex = useMemo(() => {
-    if (activeList.length === 0) return -1
+    if (venues.length === 0) return -1
     if (!selectedVenueId) return 0
-    const found = activeList.findIndex((item) => item.id === selectedVenueId)
+    const found = venues.findIndex((item) => item.id === selectedVenueId)
     return found >= 0 ? found : 0
-  }, [activeList, selectedVenueId])
+  }, [venues, selectedVenueId])
 
-  const targetVenue = targetIndex >= 0 ? activeList[targetIndex] : null
-
-  const isAligned = useMemo(() => {
-    if (!targetVenue || isSpinning || !compass.hasSensor) return false
-    return Math.abs(shortestAngleDelta(compass.heading, targetVenue.bearingDegrees)) <= 5
-  }, [targetVenue, isSpinning, compass.hasSensor, compass.heading])
-
-  useEffect(() => {
-    if (isAligned && !wasAlignedRef.current) {
-      const now = Date.now()
-      if (now - lastVibrateRef.current > 800 && 'vibrate' in navigator) {
-        navigator.vibrate(40)
-        lastVibrateRef.current = now
-      }
-    }
-    wasAlignedRef.current = isAligned
-  }, [isAligned])
+  const targetVenue = targetIndex >= 0 ? venues[targetIndex] : null
 
   useEffect(() => {
     return () => {
@@ -87,22 +65,21 @@ export default function App() {
   }, [])
 
   const handleNextClosest = useCallback(() => {
-    if (activeList.length === 0 || isSpinning) return
-    const nextIndex = (Math.max(0, targetIndex) + 1) % activeList.length
-    setSelectedVenueId(activeList[nextIndex].id)
-  }, [activeList, targetIndex, isSpinning])
+    if (venues.length === 0 || isSpinning) return
+    const nextIndex = (Math.max(0, targetIndex) + 1) % venues.length
+    setSelectedVenueId(venues[nextIndex].id)
+  }, [venues, targetIndex, isSpinning])
 
   const handleSpinNeedle = useCallback(() => {
-    if (activeList.length === 0 || isSpinning) return
+    if (venues.length === 0 || isSpinning) return
 
-    let randomIndex = Math.floor(Math.random() * activeList.length)
-    if (activeList.length > 1 && randomIndex === targetIndex) {
+    let randomIndex = Math.floor(Math.random() * venues.length)
+    if (venues.length > 1 && randomIndex === targetIndex) {
       randomIndex =
-        (randomIndex + 1 + Math.floor(Math.random() * (activeList.length - 1))) %
-        activeList.length
+        (randomIndex + 1 + Math.floor(Math.random() * (venues.length - 1))) % venues.length
     }
 
-    setSelectedVenueId(activeList[randomIndex].id)
+    setSelectedVenueId(venues[randomIndex].id)
     setIsSpinning(true)
     setSpinNonce((n) => n + 1)
 
@@ -113,15 +90,15 @@ export default function App() {
       setIsSpinning(false)
       spinTimeoutRef.current = null
     }, SPIN_DURATION_MS)
-  }, [activeList, targetIndex, isSpinning])
+  }, [venues, targetIndex, isSpinning])
 
   const categorySingular = category === 'bars' ? 'bar' : 'store'
   const footerSummary = useMemo(() => {
-    if (geo.needsUserAction) return '📍 Tap Start Compass & GPS to lock onto nearby spots'
+    if (geo.needsUserAction) return '📍 Tap Start Compass to lock onto nearby spots'
     if (!targetVenue) {
       if (geo.isLocating) return '📍 Acquiring GPS signal...'
       if (geo.error) return '📍 GPS lock unavailable'
-      if (venues.isLoading) return `📍 Scanning for open ${category}...`
+      if (isLoading) return `📍 Scanning for open ${category}...`
       return `📍 Waiting for open ${category} nearby`
     }
     const compactDistance = formatMetricDistance(targetVenue.distanceMeters).compact
@@ -138,7 +115,7 @@ export default function App() {
     targetIndex,
     category,
     categorySingular,
-    venues.isLoading,
+    isLoading,
   ])
 
   return (
@@ -155,13 +132,13 @@ export default function App() {
           {geo.coords && (
             <button
               type="button"
-              onClick={venues.refresh}
-              disabled={venues.isLoading}
+              onClick={refresh}
+              disabled={isLoading}
               aria-label="Refresh nearby venues"
               className="absolute right-0 flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-[#16161A] text-zinc-400 transition hover:border-[#FF9D00]/40 hover:text-[#FFD166] active:scale-95 disabled:opacity-50"
             >
               <RefreshCw
-                className={`h-4 w-4 ${venues.isLoading ? 'animate-spin text-[#FF9D00]' : ''}`}
+                className={`h-4 w-4 ${isLoading ? 'animate-spin text-[#FF9D00]' : ''}`}
               />
             </button>
           )}
@@ -208,33 +185,34 @@ export default function App() {
             onClick={() => void compass.requestPermission()}
             className="rounded-full border border-[#FF9D00]/50 bg-[#FF9D00]/15 px-4 py-1.5 text-xs font-semibold text-[#FFD166] shadow-[0_0_16px_rgba(255,157,0,0.2)] transition active:scale-95"
           >
-            Enable Compass Sensor
+            Start Compass
           </button>
         )}
       </header>
 
       <main className="my-4 flex flex-col items-center gap-5">
         <CompassDial
-          heading={compass.heading}
+          rawHeadingRef={compass.rawHeadingRef}
+          hasSensor={compass.hasSensor}
           targetBearing={targetVenue ? targetVenue.bearingDegrees : null}
-          isAligned={isAligned}
           isSpinning={isSpinning}
           spinNonce={spinNonce}
+          onAlignmentChange={setIsAligned}
         />
 
         <TargetCard
           venue={targetVenue}
           category={category}
-          isLoading={venues.isLoading}
+          isLoading={isLoading}
           isLocating={geo.isLocating}
           needsUserAction={geo.needsUserAction}
           isSpinning={isSpinning}
           locationError={geo.error}
-          fetchError={venues.error}
+          fetchError={fetchError}
           isAligned={isAligned}
           onStartNavigation={handleStartNavigation}
           onRetryLocation={handleRetryLocation}
-          onRetryFetch={venues.refresh}
+          onRetryFetch={refresh}
         />
       </main>
 
@@ -243,7 +221,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleSpinNeedle}
-            disabled={activeList.length === 0 || isSpinning}
+            disabled={venues.length === 0 || isSpinning}
             className="flex min-h-[54px] items-center justify-center gap-2 rounded-2xl bg-[#FF9D00] px-4 py-3.5 text-sm sm:text-base font-bold text-black shadow-[0_0_24px_rgba(255,157,0,0.28)] transition hover:bg-[#ffaa1f] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <span aria-hidden="true">🎲</span>
@@ -253,7 +231,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleNextClosest}
-            disabled={activeList.length <= 1 || isSpinning}
+            disabled={venues.length <= 1 || isSpinning}
             className="flex min-h-[54px] items-center justify-center gap-1.5 rounded-2xl border border-[#FF9D00]/55 bg-[#16161A] px-4 py-3.5 text-sm sm:text-base font-semibold text-[#FFD166] transition hover:border-[#FF9D00] hover:bg-[#1e1e24] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <span>Next Closest</span>

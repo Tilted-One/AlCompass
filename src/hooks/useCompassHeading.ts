@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { normalizeDegrees } from '../utils/geo'
 
 interface WebkitDeviceOrientationEvent extends DeviceOrientationEvent {
@@ -10,7 +10,7 @@ interface DeviceOrientationConstructorWithPermission {
 }
 
 export interface CompassHeadingState {
-  heading: number
+  rawHeadingRef: MutableRefObject<number | null>
   hasSensor: boolean
   requiresPermission: boolean
   permissionDenied: boolean
@@ -25,16 +25,6 @@ function getScreenOrientationAngle(): number {
   return 0
 }
 
-function extractHeading(event: WebkitDeviceOrientationEvent): number | null {
-  if (typeof event.webkitCompassHeading === 'number' && !Number.isNaN(event.webkitCompassHeading)) {
-    return normalizeDegrees(event.webkitCompassHeading)
-  }
-  if (typeof event.alpha === 'number' && !Number.isNaN(event.alpha)) {
-    return normalizeDegrees(360 - event.alpha + getScreenOrientationAngle())
-  }
-  return null
-}
-
 function needsIOSPermission(): boolean {
   if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
     return false
@@ -44,9 +34,19 @@ function needsIOSPermission(): boolean {
 }
 
 export function useCompassHeading(): CompassHeadingState {
-  const [sensorHeading, setSensorHeading] = useState<number | null>(null)
+  const rawHeadingRef = useRef<number | null>(null)
+  const hasSensorRef = useRef(false)
+  const [hasSensor, setHasSensor] = useState(false)
   const [requiresPermission, setRequiresPermission] = useState<boolean>(() => needsIOSPermission())
   const [permissionDenied, setPermissionDenied] = useState(false)
+
+  const markSensorActive = useCallback((heading: number) => {
+    rawHeadingRef.current = heading
+    if (!hasSensorRef.current) {
+      hasSensorRef.current = true
+      setHasSensor(true)
+    }
+  }, [])
 
   const requestPermission = useCallback(async () => {
     if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
@@ -75,34 +75,64 @@ export function useCompassHeading(): CompassHeadingState {
   useEffect(() => {
     if (typeof window === 'undefined' || requiresPermission) return
 
-    let usingAbsolute = false
+    const isIOS = needsIOSPermission()
+    let absoluteActive = false
+    let fallbackAttached = false
 
     const handleAbsolute = (event: Event) => {
-      const heading = extractHeading(event as WebkitDeviceOrientationEvent)
-      if (heading === null) return
-      usingAbsolute = true
-      setSensorHeading(heading)
+      const e = event as DeviceOrientationEvent
+      if (e.absolute !== true || typeof e.alpha !== 'number' || Number.isNaN(e.alpha)) {
+        return
+      }
+      absoluteActive = true
+      const screenAngle = getScreenOrientationAngle()
+      const heading = normalizeDegrees(360 - e.alpha + screenAngle)
+      markSensorActive(heading)
     }
 
-    const handleStandard = (event: Event) => {
-      if (usingAbsolute) return
-      const heading = extractHeading(event as WebkitDeviceOrientationEvent)
-      if (heading === null) return
-      setSensorHeading(heading)
+    const handleFallback = (event: Event) => {
+      if (absoluteActive) return
+      const e = event as WebkitDeviceOrientationEvent
+      if (typeof e.webkitCompassHeading === 'number' && !Number.isNaN(e.webkitCompassHeading)) {
+        markSensorActive(normalizeDegrees(e.webkitCompassHeading))
+        return
+      }
+      if (typeof e.alpha === 'number' && !Number.isNaN(e.alpha)) {
+        const screenAngle = getScreenOrientationAngle()
+        const heading = normalizeDegrees(360 - e.alpha + screenAngle)
+        markSensorActive(heading)
+      }
+    }
+
+    if (isIOS) {
+      fallbackAttached = true
+      window.addEventListener('deviceorientation', handleFallback, true)
+      return () => {
+        window.removeEventListener('deviceorientation', handleFallback, true)
+      }
     }
 
     window.addEventListener('deviceorientationabsolute', handleAbsolute, true)
-    window.addEventListener('deviceorientation', handleStandard, true)
+
+    const fallbackTimer = window.setTimeout(() => {
+      if (!absoluteActive && !fallbackAttached) {
+        fallbackAttached = true
+        window.addEventListener('deviceorientation', handleFallback, true)
+      }
+    }, 1000)
 
     return () => {
+      window.clearTimeout(fallbackTimer)
       window.removeEventListener('deviceorientationabsolute', handleAbsolute, true)
-      window.removeEventListener('deviceorientation', handleStandard, true)
+      if (fallbackAttached) {
+        window.removeEventListener('deviceorientation', handleFallback, true)
+      }
     }
-  }, [requiresPermission])
+  }, [requiresPermission, markSensorActive])
 
   return {
-    heading: sensorHeading ?? 0,
-    hasSensor: sensorHeading !== null,
+    rawHeadingRef,
+    hasSensor,
     requiresPermission,
     permissionDenied,
     requestPermission,

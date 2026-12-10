@@ -1,28 +1,23 @@
 export type VenueCategory = 'bars' | 'stores'
 
+export type ApiNearbyCategory = 'bar' | 'store'
+
 export interface Coordinates {
   lat: number
   lon: number
 }
 
-export interface RawVenue {
+export interface NearbyApiVenue {
   id: string
   name: string
-  category: VenueCategory
   lat: number
-  lon: number
-  openingHours?: string
-  kind: string
-}
-
-export interface EvaluatedVenue extends RawVenue {
-  distanceMeters: number
-  bearingDegrees: number
+  lng: number
+  rating: number | null
   statusText: string
 }
 
-export interface CachedVenueData {
-  origin: Coordinates
-  fetchedAt: number
-  venues: RawVenue[]
+export interface EvaluatedVenue extends NearbyApiVenue {
+  category: VenueCategory
+  distanceMeters: number
+  bearingDegrees: number
 }
