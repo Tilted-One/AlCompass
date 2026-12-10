@@ -3,6 +3,7 @@ import {
   CLIENT_CACHE_TTL_MS,
   REFETCH_DISTANCE_METERS,
   fetchNearbyPlaces,
+  formatErrorMessage,
 } from '../services/nearby'
 import type {
   ApiNearbyCategory,
@@ -12,12 +13,6 @@ import type {
   VenueCategory,
 } from '../types/venue'
 import { calculateBearingDegrees, calculateDistanceMeters } from '../utils/geo'
-
-interface CategoryCacheEntry {
-  origin: Coordinates
-  fetchedAt: number
-  places: NearbyApiVenue[]
-}
 
 export interface UseVenuesResult {
   venues: EvaluatedVenue[]
@@ -44,10 +39,20 @@ export function useVenues(
   const [error, setError] = useState<string | null>(null)
   const [refreshNonce, setRefreshNonce] = useState(0)
 
-  const cacheRef = useRef<Record<VenueCategory, CategoryCacheEntry | null>>({
+  const lastFetchedCoordsRef = useRef<
+    Record<VenueCategory, { lat: number; lng: number } | null>
+  >({
     bars: null,
     stores: null,
   })
+  const lastFetchedAtRef = useRef<Record<VenueCategory, number>>({
+    bars: 0,
+    stores: 0,
+  })
+  const inFlightRef = useRef<{
+    category: VenueCategory
+    controller: AbortController
+  } | null>(null)
   const forceFetchRef = useRef(false)
 
   const refresh = useCallback(() => {
@@ -56,29 +61,57 @@ export function useVenues(
   }, [])
 
   useEffect(() => {
-    if (!coords) return
+    return () => {
+      inFlightRef.current?.controller.abort()
+      inFlightRef.current = null
+    }
+  }, [])
 
-    const cached = cacheRef.current[category]
+  const lat = coords?.lat ?? null
+  const lon = coords?.lon ?? null
+
+  useEffect(() => {
+    if (lat === null || lon === null) return
+
+    const lastOrigin = lastFetchedCoordsRef.current[category]
     const now = Date.now()
-    const expired = !cached || now - cached.fetchedAt > CLIENT_CACHE_TTL_MS
+    const isManualRefresh = forceFetchRef.current
+    const expired = now - lastFetchedAtRef.current[category] > CLIENT_CACHE_TTL_MS
     const movedTooFar =
-      !cached || calculateDistanceMeters(cached.origin, coords) > REFETCH_DISTANCE_METERS
+      lastOrigin === null ||
+      calculateDistanceMeters(
+        { lat: lastOrigin.lat, lon: lastOrigin.lng },
+        { lat, lon },
+      ) > REFETCH_DISTANCE_METERS
 
-    if (!forceFetchRef.current && !expired && !movedTooFar) {
+    if (!isManualRefresh && !expired && !movedTooFar) {
       return
     }
 
+    if (
+      inFlightRef.current &&
+      inFlightRef.current.category === category &&
+      !isManualRefresh
+    ) {
+      return
+    }
+
+    inFlightRef.current?.controller.abort()
     forceFetchRef.current = false
+
     const controller = new AbortController()
+    inFlightRef.current = { category, controller }
+    lastFetchedCoordsRef.current[category] = { lat, lng: lon }
+    lastFetchedAtRef.current[category] = now
+
     setIsLoading(true)
     setError(null)
 
-    fetchNearbyPlaces(coords, toApiCategory(category), controller.signal)
+    fetchNearbyPlaces({ lat, lon }, toApiCategory(category), controller.signal)
       .then((places) => {
-        cacheRef.current[category] = {
-          origin: coords,
-          fetchedAt: Date.now(),
-          places,
+        if (controller.signal.aborted) return
+        if (inFlightRef.current?.controller === controller) {
+          inFlightRef.current = null
         }
         setPlacesByCategory((prev) => ({
           ...prev,
@@ -88,20 +121,20 @@ export function useVenues(
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return
-        const message =
-          err instanceof Error ? err.message : 'Unable to load nearby places.'
-        setError(message)
+        if (inFlightRef.current?.controller === controller) {
+          inFlightRef.current = null
+        }
+        lastFetchedCoordsRef.current[category] = null
+        lastFetchedAtRef.current[category] = 0
+        setError(formatErrorMessage(err))
         setIsLoading(false)
       })
-
-    return () => {
-      controller.abort()
-    }
-  }, [coords, category, refreshNonce])
+  }, [lat, lon, category, refreshNonce])
 
   const venues = useMemo(() => {
-    if (!coords) return []
+    if (lat === null || lon === null) return []
 
+    const userCoords: Coordinates = { lat, lon }
     const list = placesByCategory[category]
     const evaluated: EvaluatedVenue[] = []
 
@@ -110,14 +143,14 @@ export function useVenues(
       evaluated.push({
         ...place,
         category,
-        distanceMeters: calculateDistanceMeters(coords, targetCoords),
-        bearingDegrees: calculateBearingDegrees(coords, targetCoords),
+        distanceMeters: calculateDistanceMeters(userCoords, targetCoords),
+        bearingDegrees: calculateBearingDegrees(userCoords, targetCoords),
       })
     }
 
     evaluated.sort((a, b) => a.distanceMeters - b.distanceMeters)
     return evaluated
-  }, [coords, category, placesByCategory])
+  }, [lat, lon, category, placesByCategory])
 
   return {
     venues,

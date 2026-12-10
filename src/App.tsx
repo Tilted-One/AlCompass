@@ -40,19 +40,23 @@ export default function App() {
     }
   }, [])
 
+  const { start: startGeo, retry: retryGeo } = geo
+  const { requiresPermission: requiresCompassPermission, requestPermission: requestCompassPermission } =
+    compass
+
   const handleStartNavigation = useCallback(() => {
-    if (compass.requiresPermission) {
-      void compass.requestPermission()
+    if (requiresCompassPermission) {
+      void requestCompassPermission()
     }
-    geo.start()
-  }, [compass, geo])
+    startGeo()
+  }, [requiresCompassPermission, requestCompassPermission, startGeo])
 
   const handleRetryLocation = useCallback(() => {
-    if (compass.requiresPermission) {
-      void compass.requestPermission()
+    if (requiresCompassPermission) {
+      void requestCompassPermission()
     }
-    geo.retry()
-  }, [compass, geo])
+    retryGeo()
+  }, [requiresCompassPermission, requestCompassPermission, retryGeo])
 
   const handleCategoryChange = useCallback((nextCategory: VenueCategory) => {
     if (spinTimeoutRef.current !== null) {

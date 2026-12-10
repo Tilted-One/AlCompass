@@ -52,6 +52,7 @@ export function useGeolocation(): GeolocationState {
 
   const watchIdRef = useRef<number | null>(null)
   const guardTimerRef = useRef<number | null>(null)
+  const lastCoordsRef = useRef<Coordinates | null>(null)
   const hasActiveFixRef = useRef(false)
   const hasHighAccuracyRef = useRef(false)
   const runIdRef = useRef(0)
@@ -98,10 +99,14 @@ export function useGeolocation(): GeolocationState {
         window.clearTimeout(guardTimerRef.current)
         guardTimerRef.current = null
       }
-      setCoords({
-        lat: position.coords.latitude,
-        lon: position.coords.longitude,
-      })
+      const nextLat = position.coords.latitude
+      const nextLon = position.coords.longitude
+      const prev = lastCoordsRef.current
+      if (!prev || prev.lat !== nextLat || prev.lon !== nextLon) {
+        const nextCoords = { lat: nextLat, lon: nextLon }
+        lastCoordsRef.current = nextCoords
+        setCoords(nextCoords)
+      }
       setAccuracy(position.coords.accuracy)
       setError(null)
       setIsLocating(false)

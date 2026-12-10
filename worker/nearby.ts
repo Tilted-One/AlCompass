@@ -46,6 +46,25 @@ const CACHE_TTL_SECONDS = 900
 
 const memoryCache = new Map<string, { expiresAt: number; places: NearbyPlace[] }>()
 
+function extractSafeString(val: unknown): string {
+  if (typeof val === 'string') return val.trim()
+  if (typeof val === 'number' && Number.isFinite(val)) return String(val)
+  if (val && typeof val === 'object') {
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        const s = extractSafeString(item)
+        if (s) return s
+      }
+      return ''
+    }
+    const obj = val as Record<string, unknown>
+    if (typeof obj.text === 'string') return obj.text.trim()
+    if (typeof obj.name === 'string') return obj.name.trim()
+    if (typeof obj.message === 'string') return obj.message.trim()
+  }
+  return ''
+}
+
 function roundCoord(value: number): number {
   return Number(value.toFixed(3))
 }
@@ -56,6 +75,10 @@ function normalizeWhitespace(text: string): string {
 
 function isClosedStatus(statusText: string): boolean {
   return /\bclosed\b/i.test(statusText)
+}
+
+function fallbackVenueName(category: NearbyCategory): string {
+  return category === 'bar' ? 'Local Bar' : 'Liquor & Wine Store'
 }
 
 function extractPlaceListFromMapsJson(root: unknown): unknown[] {
@@ -70,7 +93,10 @@ function extractPlaceListFromMapsJson(root: unknown): unknown[] {
   return []
 }
 
-function parseGooglePlaces(rawJsonText: string): { parsedCount: number; openPlaces: NearbyPlace[] } {
+function parseGooglePlaces(
+  rawJsonText: string,
+  category: NearbyCategory,
+): { parsedCount: number; openPlaces: NearbyPlace[] } {
   const stripped = rawJsonText.replace(/^\)\]\}'\s*/, '')
   const parsed = JSON.parse(stripped) as unknown
   const entries = extractPlaceListFromMapsJson(parsed)
@@ -84,43 +110,42 @@ function parseGooglePlaces(rawJsonText: string): { parsedCount: number; openPlac
     const place = entry[1]
     if (!Array.isArray(place)) continue
 
-    const name = typeof place[11] === 'string' ? place[11].trim() : ''
     const coords = Array.isArray(place[9]) ? place[9] : null
-    const lat = coords && typeof coords[2] === 'number' ? coords[2] : null
-    const lng = coords && typeof coords[3] === 'number' ? coords[3] : null
-    if (!name || lat === null || lng === null) continue
+    const lat = coords && typeof coords[2] === 'number' && Number.isFinite(coords[2]) ? coords[2] : null
+    const lng = coords && typeof coords[3] === 'number' && Number.isFinite(coords[3]) ? coords[3] : null
+    if (lat === null || lng === null) continue
+
+    const extractedName = normalizeWhitespace(extractSafeString(place[11]))
+    if (!extractedName && !place[78] && !place[10]) continue
 
     parsedCount += 1
 
+    const h203Candidate = (place[203] as unknown[] | undefined)?.[1]
+    const h203Slot = Array.isArray(h203Candidate) ? h203Candidate[4] : undefined
+    const h34Slot = Array.isArray(place[34]) ? place[34][4] : undefined
+
     const rawStatus =
-      (place[203] as unknown[] | undefined)?.[1] &&
-      Array.isArray((place[203] as unknown[])[1]) &&
-      Array.isArray(((place[203] as unknown[])[1] as unknown[])[4]) &&
-      typeof (((place[203] as unknown[])[1] as unknown[])[4] as unknown[])[0] === 'string'
-        ? ((((place[203] as unknown[])[1] as unknown[])[4] as unknown[])[0] as string)
-        : Array.isArray(place[34]) &&
-            Array.isArray(place[34][4]) &&
-            typeof place[34][4][0] === 'string'
-          ? (place[34][4][0] as string)
-          : ''
+      extractSafeString(Array.isArray(h203Slot) ? h203Slot[0] : h203Slot) ||
+      extractSafeString(Array.isArray(h34Slot) ? h34Slot[0] : h34Slot)
 
     const statusText = rawStatus ? normalizeWhitespace(rawStatus) : 'Hours not listed'
     if (isClosedStatus(statusText)) continue
 
     const id =
-      (typeof place[78] === 'string' && place[78].trim()) ||
-      (typeof place[10] === 'string' && place[10].trim()) ||
+      extractSafeString(place[78]) ||
+      extractSafeString(place[10]) ||
       `${lat.toFixed(5)},${lng.toFixed(5)}`
 
     if (seen.has(id)) continue
     seen.add(id)
 
+    const ratingRaw = Array.isArray(place[4]) ? place[4][7] : null
     const rating =
-      Array.isArray(place[4]) && typeof place[4][7] === 'number' ? place[4][7] : null
+      typeof ratingRaw === 'number' && Number.isFinite(ratingRaw) ? ratingRaw : null
 
     openPlaces.push({
       id,
-      name,
+      name: extractedName || fallbackVenueName(category),
       lat,
       lng,
       rating,
@@ -162,7 +187,7 @@ async function fetchFromGoogleMapsPublic(
     })
     if (dataResponse.ok) {
       const text = await dataResponse.text()
-      const parsed = parseGooglePlaces(text)
+      const parsed = parseGooglePlaces(text, category)
       if (parsed.parsedCount > 0) return parsed
     }
   }
@@ -172,7 +197,7 @@ async function fetchFromGoogleMapsPublic(
     const state = JSON.parse(stateMatch[1]) as unknown[]
     const embedded = (state[3] as unknown[] | undefined)?.[2]
     if (typeof embedded === 'string') {
-      const parsed = parseGooglePlaces(embedded)
+      const parsed = parseGooglePlaces(embedded, category)
       if (parsed.parsedCount > 0) return parsed
     }
   }
@@ -195,7 +220,7 @@ function buildOverpassQuery(lat: number, lng: number, category: NearbyCategory):
 out center;`
 }
 
-function fallbackOverpassName(category: NearbyCategory, tags: Record<string, string>): string {
+function fallbackOverpassName(category: NearbyCategory, tags: Record<string, unknown>): string {
   if (category === 'bar') {
     if (tags.amenity === 'pub') return 'Local Pub'
     if (tags.amenity === 'biergarten') return 'Local Biergarten'
@@ -203,7 +228,7 @@ function fallbackOverpassName(category: NearbyCategory, tags: Record<string, str
   }
   if (tags.shop === 'wine') return 'Wine Shop'
   if (tags.shop === 'beverages') return 'Beverage Store'
-  return 'Liquor Store'
+  return 'Liquor & Wine Store'
 }
 
 async function fetchFromOverpassMirrors(
@@ -239,23 +264,30 @@ async function fetchFromOverpassMirrors(
 
       for (const el of elements) {
         const tags = el.tags
-        if (!tags) continue
+        if (!tags || typeof tags !== 'object') continue
 
         const elLat = el.lat ?? el.center?.lat
         const elLng = el.lon ?? el.center?.lon
-        if (typeof elLat !== 'number' || typeof elLng !== 'number') continue
+        if (
+          typeof elLat !== 'number' ||
+          typeof elLng !== 'number' ||
+          !Number.isFinite(elLat) ||
+          !Number.isFinite(elLng)
+        ) {
+          continue
+        }
 
-        const id = `${el.type}:${el.id}`
+        const id = `${String(el.type)}:${String(el.id)}`
         if (seen.has(id)) continue
         seen.add(id)
 
         const name =
-          tags.name?.trim() ||
-          tags['name:en']?.trim() ||
-          tags.brand?.trim() ||
+          extractSafeString(tags.name) ||
+          extractSafeString(tags['name:en']) ||
+          extractSafeString(tags.brand) ||
           fallbackOverpassName(category, tags)
 
-        const hours = tags.opening_hours?.trim()
+        const hours = extractSafeString(tags.opening_hours)
         const statusText = hours
           ? hours === '24/7'
             ? 'Open 24 hours'
@@ -274,7 +306,7 @@ async function fetchFromOverpassMirrors(
 
       return places
     } catch (err: unknown) {
-      lastError = err instanceof Error ? err : new Error('Overpass request failed')
+      lastError = err instanceof Error ? err : new Error(String(err))
     }
   }
 
@@ -376,14 +408,13 @@ export async function handleNearbyQuery(params: {
       places = await fetchFromOverpassMirrors(roundedLat, roundedLng, categoryRaw)
       sourceHeader = 'OVERPASS'
     } catch (err: unknown) {
+      const errMessage =
+        err instanceof Error
+          ? err.message
+          : extractSafeString(err) || 'Unable to fetch nearby venues.'
       return {
         status: 502,
-        body: {
-          error:
-            err instanceof Error
-              ? err.message
-              : 'Unable to fetch nearby venues from Google Maps or Overpass.',
-        },
+        body: { error: errMessage },
         cacheHeader: 'BYPASS',
         sourceHeader: 'FAILED',
       }

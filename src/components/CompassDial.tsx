@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react'
-import { getCardinalDirection, normalizeDegrees, shortestAngleDelta } from '../utils/geo'
+import { getCardinalDirection, normalizeDegrees } from '../utils/geo'
 
 interface CompassDialProps {
   rawHeadingRef: MutableRefObject<number | null>
@@ -23,9 +23,7 @@ export function CompassDial({
   spinNonce,
   onAlignmentChange,
 }: CompassDialProps) {
-  const dialRef = useRef<SVGGElement | null>(null)
   const arrowRef = useRef<SVGGElement | null>(null)
-  const cardinalRefs = useRef<(SVGTextElement | null)[]>([])
 
   const [isAligned, setIsAligned] = useState(false)
   const [readout, setReadout] = useState<{ deg: string; cardinal: string }>({
@@ -40,8 +38,8 @@ export function CompassDial({
 
   const smoothHeadingRef = useRef(0)
   const headingInitializedRef = useRef(false)
-  const prevTargetBearingRef = useRef<number | null>(targetBearing)
-  const arrowTransitionOffsetRef = useRef(0)
+  const arrowAngleRef = useRef(targetBearing ?? 0)
+  const arrowInitializedRef = useRef(targetBearing !== null)
 
   const spinStateRef = useRef<{
     active: boolean
@@ -57,30 +55,19 @@ export function CompassDial({
     hasSensorRef.current = hasSensor
     isSpinningRef.current = isSpinning
     onAlignmentChangeRef.current = onAlignmentChange
-
-    if (
-      targetBearing !== null &&
-      prevTargetBearingRef.current !== null &&
-      targetBearing !== prevTargetBearingRef.current &&
-      !spinStateRef.current.active
-    ) {
-      arrowTransitionOffsetRef.current += shortestAngleDelta(
-        targetBearing,
-        prevTargetBearingRef.current,
-      )
-    }
-
-    prevTargetBearingRef.current = targetBearing
     targetBearingRef.current = targetBearing
+    if (targetBearing !== null && !arrowInitializedRef.current) {
+      arrowAngleRef.current = ((targetBearing - smoothHeadingRef.current) % 360 + 360) % 360
+      arrowInitializedRef.current = true
+    }
   }, [targetBearing, hasSensor, isSpinning, onAlignmentChange])
 
   useEffect(() => {
     if (spinNonce === 0) return
-    const extraTurns = 1440
     spinStateRef.current = {
       active: true,
       startTime: performance.now(),
-      startOffset: arrowTransitionOffsetRef.current - extraTurns,
+      startOffset: -1440,
     }
   }, [spinNonce])
 
@@ -105,40 +92,27 @@ export function CompassDial({
       }
 
       const smoothHeading = smoothHeadingRef.current
-
-      if (dialRef.current) {
-        dialRef.current.style.transform = `rotate(${(-smoothHeading).toFixed(2)}deg)`
-      }
-
-      const uprightAngle = `${smoothHeading.toFixed(2)}deg`
-      for (let i = 0; i < 4; i++) {
-        const el = cardinalRefs.current[i]
-        if (el) {
-          el.style.transform = `rotate(${uprightAngle})`
-        }
-      }
-
       const currentTarget = targetBearingRef.current
+
       if (arrowRef.current && currentTarget !== null) {
-        let offset = 0
+        const relativeAngle = ((currentTarget - smoothHeading) % 360 + 360) % 360
+        const arrowDelta =
+          ((((relativeAngle - arrowAngleRef.current) % 360) + 540) % 360) - 180
+        arrowAngleRef.current += arrowDelta * SMOOTHING_FACTOR
+
+        let spinOffset = 0
         if (spinStateRef.current.active) {
           const elapsed = now - spinStateRef.current.startTime
           const progress = Math.min(1, elapsed / SPIN_DURATION_MS)
           const eased = 1 - Math.pow(1 - progress, 3)
-          offset = spinStateRef.current.startOffset * (1 - eased)
+          spinOffset = spinStateRef.current.startOffset * (1 - eased)
           if (progress >= 1) {
             spinStateRef.current.active = false
-            arrowTransitionOffsetRef.current = 0
           }
-        } else if (Math.abs(arrowTransitionOffsetRef.current) > 0.05) {
-          arrowTransitionOffsetRef.current *= 1 - SMOOTHING_FACTOR
-          offset = arrowTransitionOffsetRef.current
-        } else {
-          arrowTransitionOffsetRef.current = 0
         }
 
-        const arrowAngle = currentTarget - smoothHeading + offset
-        arrowRef.current.style.transform = `rotate(${arrowAngle.toFixed(2)}deg)`
+        const finalArrowAngle = arrowAngleRef.current + spinOffset
+        arrowRef.current.style.transform = `rotate(${finalArrowAngle.toFixed(2)}deg)`
       }
 
       const nextAligned =
@@ -253,14 +227,7 @@ export function CompassDial({
           fillOpacity={isAligned ? 1 : 0.45}
         />
 
-        <g
-          ref={dialRef}
-          style={{
-            transformBox: 'view-box',
-            transformOrigin: '160px 160px',
-            willChange: 'transform',
-          }}
-        >
+        <g>
           {TICKS.map((deg) => {
             const isCardinal = deg % 90 === 0
             const isMajor = deg % 30 === 0
@@ -283,9 +250,6 @@ export function CompassDial({
           })}
 
           <text
-            ref={(el) => {
-              cardinalRefs.current[0] = el
-            }}
             x="160"
             y="44"
             textAnchor="middle"
@@ -294,14 +258,10 @@ export function CompassDial({
             fontSize="16"
             fontWeight="700"
             letterSpacing="0.08em"
-            style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
           >
             N
           </text>
           <text
-            ref={(el) => {
-              cardinalRefs.current[1] = el
-            }}
             x="276"
             y="160"
             textAnchor="middle"
@@ -310,14 +270,10 @@ export function CompassDial({
             fillOpacity="0.72"
             fontSize="14"
             fontWeight="600"
-            style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
           >
             E
           </text>
           <text
-            ref={(el) => {
-              cardinalRefs.current[2] = el
-            }}
             x="160"
             y="276"
             textAnchor="middle"
@@ -326,14 +282,10 @@ export function CompassDial({
             fillOpacity="0.72"
             fontSize="14"
             fontWeight="600"
-            style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
           >
             S
           </text>
           <text
-            ref={(el) => {
-              cardinalRefs.current[3] = el
-            }}
             x="44"
             y="160"
             textAnchor="middle"
@@ -342,7 +294,6 @@ export function CompassDial({
             fillOpacity="0.72"
             fontSize="14"
             fontWeight="600"
-            style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
           >
             W
           </text>
