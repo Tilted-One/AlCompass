@@ -31,17 +31,23 @@ export default {
     }
 
     if (url.pathname !== '/api/nearby') {
-      return new Response(JSON.stringify({ error: 'Not found' }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' },
-      })
+      return new Response(
+        JSON.stringify({ source: 'None', count: 0, venues: [], error: 'Not found' }),
+        {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      )
     }
 
     if (request.method !== 'GET') {
-      return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-        status: 405,
-        headers: { 'Content-Type': 'application/json' },
-      })
+      return new Response(
+        JSON.stringify({ source: 'None', count: 0, venues: [], error: 'Method not allowed' }),
+        {
+          status: 405,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      )
     }
 
     const result = await handleNearbyQuery({
@@ -57,7 +63,6 @@ export default {
         'Access-Control-Allow-Origin': '*',
         'Cache-Control': result.status === 200 ? 'public, max-age=900' : 'no-store',
         'X-Cache-Status': result.cacheHeader,
-        'X-Upstream-Source': result.sourceHeader,
       },
     })
   },

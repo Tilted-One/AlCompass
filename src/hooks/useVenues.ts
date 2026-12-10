@@ -8,6 +8,7 @@ import {
 import type {
   ApiNearbyCategory,
   Coordinates,
+  DataSourceLabel,
   EvaluatedVenue,
   NearbyApiVenue,
   VenueCategory,
@@ -16,6 +17,7 @@ import { calculateBearingDegrees, calculateDistanceMeters } from '../utils/geo'
 
 export interface UseVenuesResult {
   venues: EvaluatedVenue[]
+  source: DataSourceLabel
   isLoading: boolean
   error: string | null
   refresh: () => void
@@ -30,10 +32,10 @@ export function useVenues(
   category: VenueCategory,
 ): UseVenuesResult {
   const [placesByCategory, setPlacesByCategory] = useState<
-    Record<VenueCategory, NearbyApiVenue[]>
+    Record<VenueCategory, { source: DataSourceLabel; venues: NearbyApiVenue[] }>
   >({
-    bars: [],
-    stores: [],
+    bars: { source: 'None', venues: [] },
+    stores: { source: 'None', venues: [] },
   })
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -108,14 +110,17 @@ export function useVenues(
     setError(null)
 
     fetchNearbyPlaces({ lat, lon }, toApiCategory(category), controller.signal)
-      .then((places) => {
+      .then((result) => {
         if (controller.signal.aborted) return
         if (inFlightRef.current?.controller === controller) {
           inFlightRef.current = null
         }
         setPlacesByCategory((prev) => ({
           ...prev,
-          [category]: places,
+          [category]: {
+            source: result.source,
+            venues: result.venues,
+          },
         }))
         setIsLoading(false)
       })
@@ -135,7 +140,7 @@ export function useVenues(
     if (lat === null || lon === null) return []
 
     const userCoords: Coordinates = { lat, lon }
-    const list = placesByCategory[category]
+    const list = placesByCategory[category].venues
     const evaluated: EvaluatedVenue[] = []
 
     for (const place of list) {
@@ -154,6 +159,7 @@ export function useVenues(
 
   return {
     venues,
+    source: placesByCategory[category].source,
     isLoading,
     error,
     refresh,

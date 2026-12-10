@@ -163,10 +163,10 @@ export function TargetCard({
       </div>
 
       <div className="mt-1 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-sm font-medium text-zinc-400">
-        {!isSpinning && venue.rating !== null && (
+        {!isSpinning && venue.rating.length > 0 && (
           <span className="inline-flex items-center gap-1 text-[#FFD166]">
             <Star className="h-3.5 w-3.5 fill-[#FF9D00] text-[#FF9D00]" />
-            <span className="tabular-nums">{venue.rating.toFixed(1)}</span>
+            <span className="tabular-nums">{venue.rating}</span>
             <span className="text-zinc-600">•</span>
           </span>
         )}

@@ -10,7 +10,11 @@ function nearbyApiDevPlugin(): Plugin {
       use: (
         route: string,
         handler: (
-          req: { url?: string; method?: string; headers: Record<string, string | string[] | undefined> },
+          req: {
+            url?: string
+            method?: string
+            headers: Record<string, string | string[] | undefined>
+          },
           res: {
             statusCode: number
             setHeader: (name: string, value: string) => void
@@ -33,7 +37,6 @@ function nearbyApiDevPlugin(): Plugin {
           res.statusCode = result.status
           res.setHeader('Content-Type', 'application/json')
           res.setHeader('X-Cache-Status', result.cacheHeader)
-          res.setHeader('X-Upstream-Source', result.sourceHeader)
           res.end(JSON.stringify(result.body))
         })
         .catch((err: unknown) => {
@@ -41,6 +44,9 @@ function nearbyApiDevPlugin(): Plugin {
           res.setHeader('Content-Type', 'application/json')
           res.end(
             JSON.stringify({
+              source: 'None',
+              count: 0,
+              venues: [],
               error: err instanceof Error ? err.message : 'Internal proxy error',
             }),
           )
@@ -65,7 +71,10 @@ export default defineConfig({
     tailwindcss(),
     nearbyApiDevPlugin(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
+      devOptions: {
+        enabled: false,
+      },
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
         name: 'AlCompass',
@@ -98,6 +107,12 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         navigateFallbackDenylist: [/^\/api\//],
+        runtimeCaching: [
+          {
+            urlPattern: /^\/api\//,
+            handler: 'NetworkOnly',
+          },
+        ],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
       },
     }),

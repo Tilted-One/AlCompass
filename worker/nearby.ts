@@ -1,12 +1,20 @@
 export type NearbyCategory = 'bar' | 'store'
+export type NearbySource = 'Google Maps' | 'OpenStreetMap' | 'None'
 
 export interface NearbyPlace {
   id: string
   name: string
   lat: number
   lng: number
-  rating: number | null
+  rating: string
   statusText: string
+}
+
+export interface NearbyResponsePayload {
+  source: NearbySource
+  count: number
+  venues: NearbyPlace[]
+  error?: string
 }
 
 export interface CacheAdapter {
@@ -15,7 +23,7 @@ export interface CacheAdapter {
 }
 
 interface OverpassElement {
-  type: 'node' | 'way'
+  type: 'node' | 'way' | 'relation'
   id: number
   lat?: number
   lon?: number
@@ -38,13 +46,18 @@ const OVERPASS_MIRRORS = [
   'https://overpass-api.de/api/interpreter',
 ] as const
 
-const OVERPASS_RADIUS_METERS = 2500
+const OVERPASS_USER_AGENT = 'AlCompass/1.0 (mobile-pwa-compass)'
+
+const OVERPASS_RADIUS_METERS = 4000
 const OVERPASS_TIMEOUT_MS = 6000
 const GOOGLE_TIMEOUT_MS = 6000
 const CACHE_TTL_MS = 15 * 60 * 1000
 const CACHE_TTL_SECONDS = 900
 
-const memoryCache = new Map<string, { expiresAt: number; places: NearbyPlace[] }>()
+const memoryCache = new Map<
+  string,
+  { expiresAt: number; source: NearbySource; venues: NearbyPlace[] }
+>()
 
 function extractSafeString(val: unknown): string {
   if (typeof val === 'string') return val.trim()
@@ -141,7 +154,7 @@ function parseGooglePlaces(
 
     const ratingRaw = Array.isArray(place[4]) ? place[4][7] : null
     const rating =
-      typeof ratingRaw === 'number' && Number.isFinite(ratingRaw) ? ratingRaw : null
+      typeof ratingRaw === 'number' && Number.isFinite(ratingRaw) ? ratingRaw.toFixed(1) : ''
 
     openPlaces.push({
       id,
@@ -167,7 +180,6 @@ async function fetchFromGoogleMapsPublic(
   const headers = {
     'User-Agent': DESKTOP_USER_AGENT,
     'Accept-Language': 'en-US,en;q=0.9',
-    'Accept-Encoding': 'gzip, deflate',
   }
 
   const pageResponse = await fetch(searchUrl, {
@@ -206,16 +218,14 @@ async function fetchFromGoogleMapsPublic(
 }
 
 function buildOverpassQuery(lat: number, lng: number, category: NearbyCategory): string {
-  const selector =
+  const filter =
     category === 'bar'
-      ? `node["amenity"~"^(bar|pub|biergarten)$"](around:${OVERPASS_RADIUS_METERS},${lat},${lng});
-  way["amenity"~"^(bar|pub|biergarten)$"](around:${OVERPASS_RADIUS_METERS},${lat},${lng});`
-      : `node["shop"~"^(alcohol|wine|beverages)$"](around:${OVERPASS_RADIUS_METERS},${lat},${lng});
-  way["shop"~"^(alcohol|wine|beverages)$"](around:${OVERPASS_RADIUS_METERS},${lat},${lng});`
+      ? `nwr["amenity"~"^(bar|pub|biergarten)$"](around:${OVERPASS_RADIUS_METERS},${lat},${lng});`
+      : `nwr["shop"~"^(alcohol|wine|beverages)$"](around:${OVERPASS_RADIUS_METERS},${lat},${lng});`
 
   return `[out:json][timeout:10];
 (
-  ${selector}
+  ${filter}
 );
 out center;`
 }
@@ -247,6 +257,7 @@ async function fetchFromOverpassMirrors(
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          'User-Agent': OVERPASS_USER_AGENT,
         },
         body,
         signal: AbortSignal.timeout(OVERPASS_TIMEOUT_MS),
@@ -257,8 +268,22 @@ async function fetchFromOverpassMirrors(
         continue
       }
 
-      const payload = (await response.json()) as OverpassResponse
-      const elements = payload.elements ?? []
+      const text = await response.text()
+      let payload: OverpassResponse & { error?: unknown; remark?: unknown }
+      try {
+        payload = JSON.parse(text) as OverpassResponse & { error?: unknown; remark?: unknown }
+      } catch {
+        lastError = new Error(text.slice(0, 120) || 'Invalid Overpass response')
+        continue
+      }
+
+      if (payload.error || payload.remark || !Array.isArray(payload.elements)) {
+        const msg = extractSafeString(payload.error) || extractSafeString(payload.remark)
+        lastError = new Error(msg || 'Overpass mirror returned no elements')
+        continue
+      }
+
+      const elements = payload.elements
       const places: NearbyPlace[] = []
       const seen = new Set<string>()
 
@@ -299,7 +324,7 @@ async function fetchFromOverpassMirrors(
           name,
           lat: elLat,
           lng: elLng,
-          rating: null,
+          rating: '',
           statusText,
         })
       }
@@ -314,7 +339,7 @@ async function fetchFromOverpassMirrors(
 }
 
 function buildCacheRequest(origin: string, key: string): Request {
-  return new Request(`${origin}/__cache/nearby/${encodeURIComponent(key)}`, {
+  return new Request(`${origin}/__cache/nearby/v2/${encodeURIComponent(key)}`, {
     method: 'GET',
   })
 }
@@ -325,9 +350,8 @@ export async function handleNearbyQuery(params: {
   waitUntil?: (promise: Promise<unknown>) => void
 }): Promise<{
   status: number
-  body: NearbyPlace[] | { error: string }
+  body: NearbyResponsePayload
   cacheHeader: string
-  sourceHeader: string
 }> {
   const latRaw = params.url.searchParams.get('lat')
   const lngRaw = params.url.searchParams.get('lng')
@@ -339,25 +363,37 @@ export async function handleNearbyQuery(params: {
   if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
     return {
       status: 400,
-      body: { error: 'Invalid lat parameter.' },
+      body: {
+        source: 'None',
+        count: 0,
+        venues: [],
+        error: 'Invalid lat parameter.',
+      },
       cacheHeader: 'BYPASS',
-      sourceHeader: 'NONE',
     }
   }
   if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
     return {
       status: 400,
-      body: { error: 'Invalid lng parameter.' },
+      body: {
+        source: 'None',
+        count: 0,
+        venues: [],
+        error: 'Invalid lng parameter.',
+      },
       cacheHeader: 'BYPASS',
-      sourceHeader: 'NONE',
     }
   }
   if (categoryRaw !== 'bar' && categoryRaw !== 'store') {
     return {
       status: 400,
-      body: { error: 'Invalid category parameter. Expected bar or store.' },
+      body: {
+        source: 'None',
+        count: 0,
+        venues: [],
+        error: 'Invalid category parameter. Expected bar or store.',
+      },
       cacheHeader: 'BYPASS',
-      sourceHeader: 'NONE',
     }
   }
 
@@ -370,9 +406,12 @@ export async function handleNearbyQuery(params: {
   if (memoryEntry && memoryEntry.expiresAt > now) {
     return {
       status: 200,
-      body: memoryEntry.places,
+      body: {
+        source: memoryEntry.source,
+        count: memoryEntry.venues.length,
+        venues: memoryEntry.venues,
+      },
       cacheHeader: 'HIT-MEMORY',
-      sourceHeader: 'CACHE',
     }
   }
 
@@ -380,33 +419,36 @@ export async function handleNearbyQuery(params: {
   if (params.cache) {
     const cachedResponse = await params.cache.match(cacheRequest)
     if (cachedResponse) {
-      const cachedPlaces = (await cachedResponse.json()) as NearbyPlace[]
-      memoryCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, places: cachedPlaces })
+      const cachedPayload = (await cachedResponse.json()) as NearbyResponsePayload
+      memoryCache.set(cacheKey, {
+        expiresAt: now + CACHE_TTL_MS,
+        source: cachedPayload.source,
+        venues: cachedPayload.venues,
+      })
       return {
         status: 200,
-        body: cachedPlaces,
+        body: cachedPayload,
         cacheHeader: 'HIT-EDGE',
-        sourceHeader: 'CACHE',
       }
     }
   }
 
-  let places: NearbyPlace[] | null = null
-  let sourceHeader = 'GOOGLE'
+  let venues: NearbyPlace[] | null = null
+  let source: NearbySource = 'Google Maps'
 
   try {
     const googleResult = await fetchFromGoogleMapsPublic(roundedLat, roundedLng, categoryRaw)
     if (googleResult && googleResult.parsedCount > 0) {
-      places = googleResult.openPlaces
+      venues = googleResult.openPlaces
     }
   } catch {
-    places = null
+    venues = null
   }
 
-  if (places === null) {
+  if (venues === null) {
     try {
-      places = await fetchFromOverpassMirrors(roundedLat, roundedLng, categoryRaw)
-      sourceHeader = 'OVERPASS'
+      venues = await fetchFromOverpassMirrors(roundedLat, roundedLng, categoryRaw)
+      source = 'OpenStreetMap'
     } catch (err: unknown) {
       const errMessage =
         err instanceof Error
@@ -414,20 +456,31 @@ export async function handleNearbyQuery(params: {
           : extractSafeString(err) || 'Unable to fetch nearby venues.'
       return {
         status: 502,
-        body: { error: errMessage },
+        body: {
+          source: 'None',
+          count: 0,
+          venues: [],
+          error: errMessage,
+        },
         cacheHeader: 'BYPASS',
-        sourceHeader: 'FAILED',
       }
     }
   }
 
+  const responsePayload: NearbyResponsePayload = {
+    source,
+    count: venues.length,
+    venues,
+  }
+
   memoryCache.set(cacheKey, {
     expiresAt: now + CACHE_TTL_MS,
-    places,
+    source,
+    venues,
   })
 
   if (params.cache) {
-    const cacheableResponse = new Response(JSON.stringify(places), {
+    const cacheableResponse = new Response(JSON.stringify(responsePayload), {
       headers: {
         'Content-Type': 'application/json',
         'Cache-Control': `public, max-age=${CACHE_TTL_SECONDS}`,
@@ -443,8 +496,7 @@ export async function handleNearbyQuery(params: {
 
   return {
     status: 200,
-    body: places,
+    body: responsePayload,
     cacheHeader: 'MISS',
-    sourceHeader,
   }
 }

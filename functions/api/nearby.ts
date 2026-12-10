@@ -26,7 +26,6 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       'Content-Type': 'application/json',
       'Cache-Control': result.status === 200 ? 'public, max-age=900' : 'no-store',
       'X-Cache-Status': result.cacheHeader,
-      'X-Upstream-Source': result.sourceHeader,
     },
   })
 }

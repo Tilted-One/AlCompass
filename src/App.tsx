@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Compass, RefreshCw } from 'lucide-react'
 import { CompassDial } from './components/CompassDial'
+import { MapsDataPanel } from './components/MapsDataPanel'
 import { TargetCard } from './components/TargetCard'
 import { useCompassHeading } from './hooks/useCompassHeading'
 import { useGeolocation } from './hooks/useGeolocation'
@@ -21,7 +22,13 @@ export default function App() {
 
   const geo = useGeolocation()
   const compass = useCompassHeading()
-  const { venues, isLoading, error: fetchError, refresh } = useVenues(geo.coords, category)
+  const {
+    venues,
+    source,
+    isLoading,
+    error: fetchError,
+    refresh,
+  } = useVenues(geo.coords, category)
 
   const targetIndex = useMemo(() => {
     if (venues.length === 0) return -1
@@ -246,6 +253,17 @@ export default function App() {
         <p className="text-center text-xs font-medium text-zinc-500 tabular-nums">
           {footerSummary}
         </p>
+
+        <MapsDataPanel
+          venues={venues}
+          source={source}
+          coords={geo.coords}
+          selectedVenueId={targetVenue ? targetVenue.id : null}
+          isLoading={isLoading}
+          error={fetchError}
+          onSelectVenue={setSelectedVenueId}
+          onRefresh={refresh}
+        />
       </footer>
     </div>
   )

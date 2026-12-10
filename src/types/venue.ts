@@ -2,6 +2,8 @@ export type VenueCategory = 'bars' | 'stores'
 
 export type ApiNearbyCategory = 'bar' | 'store'
 
+export type DataSourceLabel = 'Google Maps' | 'OpenStreetMap' | 'None'
+
 export interface Coordinates {
   lat: number
   lon: number
@@ -12,8 +14,14 @@ export interface NearbyApiVenue {
   name: string
   lat: number
   lng: number
-  rating: number | null
+  rating: string
   statusText: string
+}
+
+export interface NearbyApiResult {
+  source: DataSourceLabel
+  count: number
+  venues: NearbyApiVenue[]
 }
 
 export interface EvaluatedVenue extends NearbyApiVenue {

@@ -1,4 +1,10 @@
-import type { ApiNearbyCategory, Coordinates, NearbyApiVenue } from '../types/venue'
+import type {
+  ApiNearbyCategory,
+  Coordinates,
+  DataSourceLabel,
+  NearbyApiResult,
+  NearbyApiVenue,
+} from '../types/venue'
 
 export const REFETCH_DISTANCE_METERS = 150
 export const CLIENT_CACHE_TTL_MS = 15 * 60 * 1000
@@ -22,6 +28,11 @@ export function formatErrorMessage(err: unknown, fallback = 'Unable to load near
   return extractSafeString(err) || fallback
 }
 
+function sanitizeSource(val: unknown): DataSourceLabel {
+  if (val === 'Google Maps' || val === 'OpenStreetMap') return val
+  return 'None'
+}
+
 function sanitizeVenue(raw: unknown, category: ApiNearbyCategory): NearbyApiVenue | null {
   if (!raw || typeof raw !== 'object') return null
   const item = raw as Record<string, unknown>
@@ -35,7 +46,9 @@ function sanitizeVenue(raw: unknown, category: ApiNearbyCategory): NearbyApiVenu
   const id = extractSafeString(item.id) || `${lat.toFixed(5)},${lng.toFixed(5)}`
   const statusText = extractSafeString(item.statusText) || 'Hours not listed'
   const rating =
-    typeof item.rating === 'number' && Number.isFinite(item.rating) ? item.rating : null
+    typeof item.rating === 'number' && Number.isFinite(item.rating)
+      ? item.rating.toFixed(1)
+      : extractSafeString(item.rating)
 
   return {
     id,
@@ -51,7 +64,7 @@ export async function fetchNearbyPlaces(
   coords: Coordinates,
   category: ApiNearbyCategory,
   signal?: AbortSignal,
-): Promise<NearbyApiVenue[]> {
+): Promise<NearbyApiResult> {
   const params = new URLSearchParams({
     lat: String(coords.lat),
     lng: String(coords.lon),
@@ -64,6 +77,11 @@ export async function fetchNearbyPlaces(
     signal,
   })
 
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.includes('application/json')) {
+    throw new Error(`Nearby API returned non-JSON response (${response.status})`)
+  }
+
   const payload = (await response.json()) as unknown
 
   if (!response.ok) {
@@ -75,12 +93,23 @@ export async function fetchNearbyPlaces(
     throw new Error(message)
   }
 
-  if (!Array.isArray(payload)) return []
+  const obj =
+    payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : null
+
+  const rawList = obj && Array.isArray(obj.venues) ? obj.venues : Array.isArray(payload) ? payload : []
+  const source = obj ? sanitizeSource(obj.source) : 'None'
 
   const venues: NearbyApiVenue[] = []
-  for (const item of payload) {
+  for (const item of rawList) {
     const clean = sanitizeVenue(item, category)
     if (clean) venues.push(clean)
   }
-  return venues
+
+  return {
+    source,
+    count: venues.length,
+    venues,
+  }
 }
