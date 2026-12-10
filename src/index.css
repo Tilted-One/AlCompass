@@ -1,0 +1,24 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body {
+    background-color: #000000;
+    color: #f5f5f7;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', Roboto, sans-serif;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #root {
+    min-height: 100dvh;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    background: radial-gradient(circle at 50% 24%, rgba(255, 157, 0, 0.06) 0%, rgba(10, 10, 12, 0.96) 52%, #000000 100%);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
